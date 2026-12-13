@@ -499,12 +499,16 @@ function directoryFiles(directory, prefix) {
   return files;
 }
 
-export function findOrphanScreenshotFiles(root, referencedFiles) {
-  const directory = join(root, "screenshots");
+function orphanFiles(root, folder, referencedFiles) {
+  const directory = join(root, folder);
   if (!existsSync(directory)) return [];
-  return directoryFiles(directory, "screenshots")
+  return directoryFiles(directory, folder)
     .filter((file) => !referencedFiles.has(file))
     .sort();
+}
+
+export function findOrphanScreenshotFiles(root, referencedFiles) {
+  return orphanFiles(root, "screenshots", referencedFiles);
 }
 
 function overviewNodeLabel(type) {
@@ -614,11 +618,7 @@ export function validateOverviewReference(root, pluginId, reference) {
 }
 
 export function findOrphanOverviewFiles(root, referencedFiles) {
-  const directory = join(root, "overview");
-  if (!existsSync(directory)) return [];
-  return directoryFiles(directory, "overview")
-    .filter((file) => !referencedFiles.has(file))
-    .sort();
+  return orphanFiles(root, "overview", referencedFiles);
 }
 
 export function validateAndRewriteIcon(root, icon) {

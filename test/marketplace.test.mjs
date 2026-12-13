@@ -532,6 +532,12 @@ test("the icon check rewrites a relative icon URL", () => {
   }
 });
 
+test("missing asset directories have no orphans", () => {
+  const missing = join(fixtureRoot, "absent");
+  assert.deepEqual(findOrphanScreenshotFiles(missing, new Set()), []);
+  assert.deepEqual(findOrphanOverviewFiles(missing, new Set()), []);
+});
+
 test("the screenshot check finds an unreferenced file", () => {
   withScreenshotRoot((root) => {
     writeScreenshot(root, "used.png", readHex("valid-png.hex"));
