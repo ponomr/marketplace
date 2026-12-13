@@ -1,0 +1,419 @@
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { fromMarkdown } from "mdast-util-from-markdown";
+import { gfmFromMarkdown } from "mdast-util-gfm";
+import { gfm } from "micromark-extension-gfm";
+
+export const SCREENSHOT_MAX_BYTES = 2 * 1024 * 1024;
+export const SCREENSHOT_MIN_WIDTH = 1200;
+export const OVERVIEW_MAX_CHARS = 4000;
+
+const MARKETPLACE_ORIGIN = "https://getbb.app";
+const SCREENSHOT_FILE_PATTERN =
+  /^[A-Za-z0-9][A-Za-z0-9._-]*\.(?:png|jpg|jpeg|webp)$/;
+const OVERVIEW_MAX_BYTES = OVERVIEW_MAX_CHARS * 4;
+const OVERVIEW_CONTROL_CHARACTER_PATTERN =
+  /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
+const OVERVIEW_NODE_TYPES = new Set([
+  "root",
+  "paragraph",
+  "heading",
+  "text",
+  "emphasis",
+  "strong",
+  "delete",
+  "inlineCode",
+  "code",
+  "blockquote",
+  "list",
+  "listItem",
+  "thematicBreak",
+  "break",
+  "link",
+  "linkReference",
+  "definition",
+]);
+const OVERVIEW_NODE_LABELS = {
+  html: "raw HTML",
+  image: "an image",
+  imageReference: "an image",
+  table: "a table",
+  footnoteDefinition: "a footnote",
+  footnoteReference: "a footnote",
+};
+
+function isPng(buffer) {
+  return (
+    buffer.length >= 24 &&
+    buffer.subarray(0, 8).equals(
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    ) &&
+    buffer.toString("ascii", 12, 16) === "IHDR"
+  );
+}
+
+function jpegWidth(buffer) {
+  if (
+    buffer.length < 4 ||
+    buffer[0] !== 0xff ||
+    buffer[1] !== 0xd8 ||
+    buffer[2] !== 0xff
+  ) {
+    return undefined;
+  }
+
+  const startOfFrameMarkers = new Set([
+    0xc0,
+    0xc1,
+    0xc2,
+    0xc3,
+    0xc5,
+    0xc6,
+    0xc7,
+    0xc9,
+    0xca,
+    0xcb,
+    0xcd,
+    0xce,
+    0xcf,
+  ]);
+  let offset = 2;
+  while (offset + 3 < buffer.length) {
+    if (buffer[offset] !== 0xff) {
+      offset += 1;
+      continue;
+    }
+    while (buffer[offset] === 0xff) offset += 1;
+    const marker = buffer[offset];
+    const markerStart = offset - 1;
+    if (marker === 0xd9 || marker === 0xda) break;
+    if (marker >= 0xd0 && marker <= 0xd7) {
+      offset += 1;
+      continue;
+    }
+    if (markerStart + 4 > buffer.length) break;
+    const segmentLength = buffer.readUInt16BE(markerStart + 2);
+    if (segmentLength < 2 || markerStart + 2 + segmentLength > buffer.length) {
+      break;
+    }
+    if (startOfFrameMarkers.has(marker) && segmentLength >= 7) {
+      return buffer.readUInt16BE(markerStart + 7);
+    }
+    offset = markerStart + 2 + segmentLength;
+  }
+  return undefined;
+}
+
+function readUInt24LE(buffer, offset) {
+  return buffer[offset] | (buffer[offset + 1] << 8) | (buffer[offset + 2] << 16);
+}
+
+function webpWidth(buffer) {
+  if (
+    buffer.length < 21 ||
+    buffer.toString("ascii", 0, 4) !== "RIFF" ||
+    buffer.toString("ascii", 8, 12) !== "WEBP"
+  ) {
+    return undefined;
+  }
+
+  const chunk = buffer.toString("ascii", 12, 16);
+  if (chunk === "VP8X" && buffer.length >= 30) {
+    return readUInt24LE(buffer, 24) + 1;
+  }
+  if (
+    chunk === "VP8 " &&
+    buffer.length >= 30 &&
+    buffer[23] === 0x9d &&
+    buffer[24] === 0x01 &&
+    buffer[25] === 0x2a
+  ) {
+    return buffer.readUInt16LE(26) & 0x3fff;
+  }
+  if (chunk === "VP8L" && buffer.length >= 25 && buffer[20] === 0x2f) {
+    return 1 + buffer[21] + ((buffer[22] & 0x3f) << 8);
+  }
+  return undefined;
+}
+
+export function inspectImage(buffer) {
+  if (isPng(buffer)) {
+    return { format: "png", width: buffer.readUInt32BE(16) };
+  }
+  const jpeg = jpegWidth(buffer);
+  if (jpeg !== undefined) return { format: "jpeg", width: jpeg };
+  const webp = webpWidth(buffer);
+  if (webp !== undefined) return { format: "webp", width: webp };
+  return undefined;
+}
+
+function expectedImageFormat(filename) {
+  const extension = filename.split(".").at(-1);
+  if (extension === "jpg" || extension === "jpeg") return "jpeg";
+  return extension;
+}
+
+function parseScreenshotReference(pluginId, reference) {
+  if (typeof reference !== "string") {
+    throw new Error("The screenshot reference must be a string.");
+  }
+
+  if (/^[A-Za-z][A-Za-z0-9+.-]*:/.test(reference)) {
+    let url;
+    try {
+      url = new URL(reference);
+    } catch {
+      throw new Error(`The screenshot URL is not valid: ${reference}`);
+    }
+    if (url.origin !== MARKETPLACE_ORIGIN) {
+      throw new Error(`The screenshot URL must use ${MARKETPLACE_ORIGIN}: ${reference}`);
+    }
+    if (url.search || url.hash || url.username || url.password) {
+      throw new Error(`The screenshot URL has unsupported parts: ${reference}`);
+    }
+    const prefix = `/marketplace/v2/screenshots/${pluginId}/`;
+    if (!url.pathname.startsWith(prefix)) {
+      throw new Error(`The screenshot URL must use the ${pluginId} directory: ${reference}`);
+    }
+    const filename = url.pathname.slice(prefix.length);
+    if (!SCREENSHOT_FILE_PATTERN.test(filename)) {
+      throw new Error(`The screenshot filename is not valid: ${reference}`);
+    }
+    return { filename, outputUrl: reference };
+  }
+
+  const prefix = `./screenshots/${pluginId}/`;
+  if (!reference.startsWith(prefix)) {
+    throw new Error(`The screenshot path must use the ${pluginId} directory: ${reference}`);
+  }
+  const filename = reference.slice(prefix.length);
+  if (!SCREENSHOT_FILE_PATTERN.test(filename)) {
+    throw new Error(`The screenshot filename is not valid: ${reference}`);
+  }
+  return {
+    filename,
+    outputUrl: `${MARKETPLACE_ORIGIN}/marketplace/v2/screenshots/${pluginId}/${filename}`,
+  };
+}
+
+export function validateScreenshotReference(
+  root,
+  pluginId,
+  reference,
+  minimumWidth = SCREENSHOT_MIN_WIDTH,
+) {
+  const problems = [];
+  let parsed;
+  try {
+    parsed = parseScreenshotReference(pluginId, reference);
+  } catch (error) {
+    return { outputUrl: reference, problems: [error.message] };
+  }
+
+  const path = join(root, "screenshots", pluginId, parsed.filename);
+  const relativeFile = `screenshots/${pluginId}/${parsed.filename}`;
+  if (!existsSync(path)) {
+    problems.push(`The screenshot file does not exist: ${path}`);
+    return { outputUrl: parsed.outputUrl, relativeFile, problems };
+  }
+
+  const stat = statSync(path);
+  if (!stat.isFile()) {
+    problems.push(`The screenshot path is not a file: ${path}`);
+    return { outputUrl: parsed.outputUrl, relativeFile, problems };
+  }
+  if (stat.size > SCREENSHOT_MAX_BYTES) {
+    problems.push(`The screenshot file is larger than 2 MiB: ${path}`);
+    return { outputUrl: parsed.outputUrl, relativeFile, problems };
+  }
+
+  const image = inspectImage(readFileSync(path));
+  if (image === undefined) {
+    problems.push(`The screenshot file is not a PNG, JPEG, or WebP image: ${path}`);
+    return { outputUrl: parsed.outputUrl, relativeFile, problems };
+  }
+  if (image.format !== expectedImageFormat(parsed.filename)) {
+    problems.push(`The screenshot extension does not match its image format: ${path}`);
+  }
+  if (image.width < minimumWidth) {
+    problems.push(
+      `The screenshot width is less than ${minimumWidth} pixels: ${path}`,
+    );
+  }
+
+  return { outputUrl: parsed.outputUrl, relativeFile, problems };
+}
+
+function directoryFiles(directory, prefix) {
+  const files = [];
+  for (const entry of readdirSync(directory, { withFileTypes: true })) {
+    const relative = `${prefix}/${entry.name}`;
+    if (entry.isDirectory()) {
+      files.push(...directoryFiles(join(directory, entry.name), relative));
+    } else {
+      files.push(relative);
+    }
+  }
+  return files;
+}
+
+function orphanFiles(root, folder, referencedFiles) {
+  const directory = join(root, folder);
+  if (!existsSync(directory)) return [];
+  return directoryFiles(directory, folder)
+    .filter((file) => !referencedFiles.has(file))
+    .sort();
+}
+
+export function findOrphanScreenshotFiles(root, referencedFiles) {
+  return orphanFiles(root, "screenshots", referencedFiles);
+}
+
+function overviewNodeLabel(type) {
+  return OVERVIEW_NODE_LABELS[type] ?? `an unsupported "${type}" element`;
+}
+
+function overviewLinkProblem(url) {
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return `The link "${url}" must be an absolute https URL.`;
+  }
+  if (parsed.protocol !== "https:") {
+    return `The link "${url}" must use https.`;
+  }
+  return undefined;
+}
+
+function walkMarkdown(node, visit) {
+  visit(node);
+  for (const child of node.children ?? []) walkMarkdown(child, visit);
+}
+
+export function checkOverviewMarkdown(text) {
+  const problems = new Set();
+  if (text.trim().length === 0) {
+    return ["The overview file is empty."];
+  }
+  const length = [...text.replace(/\n$/, "")].length;
+  if (length > OVERVIEW_MAX_CHARS) {
+    problems.add(
+      `The overview file has ${length} characters. The maximum is ${OVERVIEW_MAX_CHARS}.`,
+    );
+  }
+  if (OVERVIEW_CONTROL_CHARACTER_PATTERN.test(text)) {
+    problems.add("The overview file has a control character.");
+  }
+  const tree = fromMarkdown(text, {
+    extensions: [gfm()],
+    mdastExtensions: [gfmFromMarkdown()],
+  });
+  walkMarkdown(tree, (node) => {
+    const line = node.position?.start.line ?? 0;
+    if (!OVERVIEW_NODE_TYPES.has(node.type)) {
+      problems.add(
+        `The overview file uses ${overviewNodeLabel(node.type)} at line ${line}.`,
+      );
+      return;
+    }
+    if (node.type === "listItem" && typeof node.checked === "boolean") {
+      problems.add(`The overview file uses a task list at line ${line}.`);
+    }
+    if (node.type === "link" || node.type === "definition") {
+      const problem = overviewLinkProblem(node.url);
+      if (problem !== undefined) problems.add(`${problem} Line ${line}.`);
+    }
+  });
+  return [...problems];
+}
+
+export function normalizeOverviewText(text) {
+  return `${text
+    .replace(/^\uFEFF/, "")
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .map((line) => line.replace(/[ \t]+$/, ""))
+    .join("\n")
+    .replace(/^\n+/, "")
+    .replace(/\n+$/, "")}\n`;
+}
+
+export function validateOverviewReference(root, pluginId, reference) {
+  if (reference !== `./overview/${pluginId}.md`) {
+    return {
+      problems: [`The overview path must be ./overview/${pluginId}.md: ${reference}`],
+    };
+  }
+  const relativeFile = `overview/${pluginId}.md`;
+  const path = join(root, "overview", `${pluginId}.md`);
+  if (!existsSync(path)) {
+    return { relativeFile, problems: [`The overview file does not exist: ${path}`] };
+  }
+  const stat = statSync(path);
+  if (!stat.isFile()) {
+    return { relativeFile, problems: [`The overview path is not a file: ${path}`] };
+  }
+  if (stat.size > OVERVIEW_MAX_BYTES) {
+    return {
+      relativeFile,
+      problems: [
+        `The overview file is larger than ${OVERVIEW_MAX_BYTES} bytes: ${path}`,
+      ],
+    };
+  }
+  let text;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(path));
+  } catch {
+    return { relativeFile, problems: [`The overview file is not UTF-8: ${path}`] };
+  }
+  const normalized = normalizeOverviewText(text);
+  const problems = checkOverviewMarkdown(normalized).map(
+    (problem) => `${problem} (${relativeFile})`,
+  );
+  return { text: normalized, relativeFile, problems };
+}
+
+export function findOrphanOverviewFiles(root, referencedFiles) {
+  return orphanFiles(root, "overview", referencedFiles);
+}
+
+export function validateAndRewriteIcon(root, icon) {
+  if (typeof icon === "string") return { icon, problems: [] };
+  const reference = icon?.url;
+  const problems = [];
+
+  if (typeof reference !== "string") return { icon, problems };
+  if (/^[A-Za-z][A-Za-z0-9+.-]*:/.test(reference)) {
+    try {
+      const url = new URL(reference);
+      if (url.origin !== MARKETPLACE_ORIGIN) {
+        problems.push(`The icon URL must use ${MARKETPLACE_ORIGIN}: ${reference}`);
+      }
+    } catch {
+      problems.push(`The icon URL is not valid: ${reference}`);
+    }
+    return { icon, problems };
+  }
+
+  const match = reference.match(
+    /^\.\/icons\/([A-Za-z0-9][A-Za-z0-9._-]*\.(?:svg|png|webp))$/,
+  );
+  if (match === null) {
+    problems.push(`The icon path must name one file in ./icons/: ${reference}`);
+    return { icon, problems };
+  }
+  const filename = match[1];
+  const path = join(root, "icons", filename);
+  if (!existsSync(path) || !statSync(path).isFile()) {
+    problems.push(`The icon file does not exist: ${path}`);
+  }
+  return {
+    icon: {
+      ...icon,
+      url: `${MARKETPLACE_ORIGIN}/marketplace/v1/icons/${filename}`,
+    },
+    problems,
+  };
+}
