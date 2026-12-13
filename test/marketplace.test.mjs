@@ -329,6 +329,11 @@ test("the Git log parser keeps the first addition date", () => {
   assert.equal(dates.get("example"), "2026-04-01T00:00:00Z");
 });
 
+test("the entry date parser preserves the Git UTC offset", () => {
+  const dates = parseEntryAddedDates("date:2026-01-02T03:04:05+00:00\nentries/example.json");
+  assert.equal(dates.get("example"), "2026-01-02T03:04:05+00:00");
+});
+
 test("a later entry edit does not change its first addition date", () => {
   const root = mkdtempSync(join(tmpdir(), "marketplace-date-test-"));
   try {
@@ -357,7 +362,7 @@ test("a later entry edit does not change its first addition date", () => {
     });
 
     const dates = readEntryAddedDates(root);
-    assert.equal(dates.get("example"), "2026-01-02T03:04:05Z");
+    assert.match(dates.get("example"), /^2026-01-02T03:04:05(?:Z|\+00:00)$/);
 
     runGit(root, ["mv", "entries/example.json", "entries/renamed.json"]);
     runGit(root, ["commit", "--quiet", "-m", "Rename entry"], {
@@ -368,8 +373,8 @@ test("a later entry edit does not change its first addition date", () => {
       },
     });
     const renamedDates = readEntryAddedDates(root);
-    assert.equal(renamedDates.get("renamed"), "2026-03-04T05:06:07Z");
-    assert.equal(renamedDates.get("example"), "2026-01-02T03:04:05Z");
+    assert.match(renamedDates.get("renamed"), /^2026-03-04T05:06:07(?:Z|\+00:00)$/);
+    assert.match(renamedDates.get("example"), /^2026-01-02T03:04:05(?:Z|\+00:00)$/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
