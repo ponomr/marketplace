@@ -25,10 +25,6 @@ import {
 const testRoot = dirname(fileURLToPath(import.meta.url));
 const fixtureRoot = join(testRoot, "fixtures");
 
-function readText(relativePath) {
-  return readFileSync(join(fixtureRoot, relativePath), "utf8");
-}
-
 function readHex(name) {
   const text = readFileSync(join(fixtureRoot, "screenshots", name), "utf8");
   return Buffer.from(text.trim(), "hex");
@@ -234,7 +230,7 @@ function writeOverview(root, filename, bytes) {
 
 test("a valid overview file becomes normalized markdown text", () => {
   withOverviewRoot((root) => {
-    writeOverview(root, "example-plugin.md", readText("overview/valid.md"));
+    writeOverview(root, "example-plugin.md", readFileSync(join(fixtureRoot, "overview/valid.md")));
     const result = validateOverviewReference(
       root,
       "example-plugin",
@@ -250,7 +246,7 @@ test("a valid overview file becomes normalized markdown text", () => {
 
 test("the overview check normalizes CRLF line endings", () => {
   withOverviewRoot((root) => {
-    writeOverview(root, "example-plugin.md", readText("overview/crlf.md"));
+    writeOverview(root, "example-plugin.md", readFileSync(join(fixtureRoot, "overview/crlf.md")));
     const result = validateOverviewReference(
       root,
       "example-plugin",
