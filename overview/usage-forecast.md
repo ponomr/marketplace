@@ -5,11 +5,11 @@ Your Claude Code and Codex limits wherever you look in bb, each coloured by whet
 - **Page header.** The open thread's 5-hour and weekly windows at the top right, with the time to the 5-hour reset: «5H 4h 41m 97%  W 61%». Styles: numbers, bars, forecast first («out 14:20») or every provider by its icon. On a phone: a dot and the worst percent.
 - **Sidebar icon.** Two rings (5-hour outside, weekly inside) or one ring for the worst window.
 - **Band above the composer.** One row of bars while all is calm. When a window will not last or the context passes 80%, a headline, an auto-compact switch and a Compact button join it. Expanded: every window with a pace note, the context breakdown, other providers and token totals.
-- **Floating widget.** Optional panel at the right edge: big numbers or a line per provider; folds to a badge.
+- **Floating widget.** Optional panel at the right: big numbers or a line per provider, folds to a badge.
 - **Limits card.** The header and the sidebar icon open a card with every provider's windows, one tab per host: rows with bars, or big numbers. Refresh, style, settings.
 - **Codex reset credits.** The limits card and the band show how many Codex limit-reset credits are left and redeem one only after you confirm.
 - **Context card.** On the desktop, the thread context card shows the fill in tokens, the breakdown, Compact and the thread's auto-compact mode.
-- **Tokens.** A home page widget (can be turned off): bb threads' tokens for All, 30d, 7d or Today with in, out and cache share, a daily heatmap, a table per agent, tokens per 1% of the weekly limit, an estimate at API prices and the top threads or projects, by period or limit window.
+- **Tokens.** A home page widget (can be turned off): bb threads' tokens for All, 30d, 7d or Today with in, out and cache share, a daily heatmap, a table per agent, tokens per 1% of the weekly limit, API-price cost vs your plan and the top threads or projects, by period or limit window.
 
 Indicators show the share left (default) or used; «How it looks» in settings previews each widget.
 
@@ -41,7 +41,7 @@ For a provider that cannot compact (custom ACP agents), an optional setting asks
 
 ## Requirements
 
-Limits appear only for providers that report them to bb: today Claude Code and Codex. Codex reports only the context total.
+Limits come from bb (Claude Code, Codex) and plugins that add providers (Kimi, Gemini). Codex reports only the context total.
 
 ## Privacy
 
